@@ -1,0 +1,10 @@
+# Hugging Face Spaces / generic Linux deployment requirements.
+# (Same pins as requirements-prod.txt; Spaces installs this file automatically.)
+tensorflow-cpu==2.22.0
+gradio==6.33.0
+fastapi==0.168.0
+uvicorn[standard]==0.56.0
+python-multipart==0.0.34
+numpy==2.5.5
+pillow==13.0.0
+matplotlib==3.11.2

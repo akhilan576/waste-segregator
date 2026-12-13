@@ -1,0 +1,22 @@
+{
+  "sha256": "1548b35ac6d1021e92d983111b143c6beefa6380f66c8f5f755d5c1426555141",
+  "size_bytes": 54753993,
+  "promoted": "2026-12-13",
+  "backbone": "efficientnetv2b3",
+  "img_size": [
+    300,
+    300
+  ],
+  "tta_views": 2,
+  "class_names": [
+    "cardboard",
+    "glass",
+    "metal",
+    "paper",
+    "plastic",
+    "trash"
+  ],
+  "test_accuracy": 0.9571984435797666,
+  "macro_f1": 0.9483267045482098,
+  "abstain_threshold": 0.6
+}

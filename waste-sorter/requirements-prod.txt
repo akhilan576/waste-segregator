@@ -1,0 +1,9 @@
+# Production image (Linux x86_64). CPU-only TensorFlow keeps the image smaller.
+tensorflow-cpu==2.22.0
+gradio==6.33.0
+fastapi==0.168.0
+uvicorn[standard]==0.56.0
+python-multipart==0.0.34
+numpy==2.5.5
+pillow==13.0.0
+matplotlib==3.11.2
