@@ -194,7 +194,7 @@ body, .gradio-container {
   background: transparent !important;
   border: none !important;
   border-radius: var(--r-md) !important;
-  min-height: 372px;
+  min-height: 0;
   overflow: hidden;
 }
 #waste-image:hover { box-shadow: inset 0 0 0 2px var(--lime-deep); }
@@ -251,14 +251,22 @@ body, .gradio-container {
   border-color: var(--ink) !important;
   color: #FFFFFF !important;
 }
-/* Gradio lays out a fixed-height block reserving only 40px for the source row,
-   which clips 50px buttons. Size the block to its content instead: a fixed
-   drop area plus the full-height source row. */
-#waste-image { height: auto !important; overflow: visible !important; }
-#waste-image .wrap { height: auto !important; }
-#waste-image .upload-container, #waste-image .image-container {
-  height: 302px !important;
+/* Gradio lays out a fixed-height block that reserves only 40px for its source
+   row, which clipped the 50px pills and let the preview paint up over the frame
+   caption. Size the block to its content instead, and clip the preview so it can
+   never cover the caption. */
+#waste-image {
+  height: auto !important;
+  min-height: 0 !important;
+  overflow: hidden !important;
 }
+#waste-image .image-container { height: auto !important; overflow: hidden !important; }
+#waste-image .upload-container {
+  height: auto !important;
+  flex: 1 1 auto !important;
+  min-height: 260px !important;
+}
+.frame__caption { position: relative; z-index: 2; }
 #waste-image .source-selection { height: auto !important; }
 #waste-image .icon-button-wrapper {
   border: none !important;
@@ -608,7 +616,7 @@ body, .gradio-container {
   .ws-result > .column { flex: 1 1 100% !important; }
   .card { padding: 24px 22px; }
   #waste-image { min-height: 250px; }
-  #waste-image .upload-container, #waste-image .image-container { height: 238px !important; }
+  #waste-image .upload-container { min-height: 238px !important; }
   #waste-image .source-selection button { min-width: 96px !important; font-size: 13.5px !important; padding: 0 12px !important; }
 }
 
