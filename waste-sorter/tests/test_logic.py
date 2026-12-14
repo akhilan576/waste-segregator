@@ -8,8 +8,8 @@ from PIL import Image
 
 from config import ABSTAIN_THRESHOLD, IMG_SIZE, NUM_CLASSES
 from gradcam import build_grad_model, compute_heatmap, prepare_image
-from inference import Prediction, WasteClassifier, ensure_input_size
-from instructions import advice_markdown
+from inference import Prediction, WasteClassifier, choose_source, ensure_input_size
+from instructions import INFO, advice_markdown, display_name
 from model import (
     SmoothedSparseCategoricalCrossentropy,
     build_model,
@@ -17,12 +17,14 @@ from model import (
     unfreeze_for_fine_tuning,
 )
 from ood import assess as assess_domain
+from openvocab import LABELS, Match
 from ui import (
     FRAME_CAPTION,
     confidence_state,
     hero_html,
     result_html,
     topbar_html,
+    verdict_state,
 )
 
 
@@ -272,3 +274,161 @@ def test_camera_entry_points_are_present():
     assert 'button[aria-label="Capture from camera"]' in CAMERA_JS
     assert "camera" in hero_html().lower()
     assert "camera" in FRAME_CAPTION.lower()
+
+
+# --- the open-vocabulary fallback ----------------------------------------------
+
+
+def test_every_open_vocab_label_has_disposal_advice():
+    # A label the fallback can emit but INFO cannot explain would render a
+    # prediction with no bin for it -- the one thing the UI refuses to invent.
+    missing = [label for label in LABELS if label not in INFO]
+    assert not missing
+
+
+def test_open_vocab_does_not_reintroduce_the_catch_all():
+    # "trash" as a prompt matches everything, which defeats the whole module.
+    assert "trash" not in LABELS
+
+
+def test_display_names_are_human_readable():
+    assert display_name("e_waste") == "E-waste"
+    assert display_name("light_bulb") == "Light bulb"
+    assert display_name("glass") == "Glass"
+
+
+def _match(label="battery", score=0.9, runner_up=0.1):
+    return Match(label=label, score=score,
+                 alternatives=[(label, score), ("metal", runner_up)])
+
+
+def test_choose_source_prefers_the_trained_head_when_confident():
+    assert choose_source(0.91, False, 0.6, None) == "closed"
+    # A confident zero-shot answer does not displace a confident trained one.
+    assert choose_source(0.91, False, 0.6, _match(), label="glass") == "closed"
+
+
+def test_choose_source_falls_back_when_the_head_is_unsure():
+    assert choose_source(0.38, False, 0.6, _match(), label="plastic") == "open"
+
+
+def test_choose_source_lets_the_fallback_rescue_an_out_of_domain_photo():
+    assert choose_source(0.99, True, 0.6, _match(), label="metal") == "open"
+
+
+def test_choose_source_asks_about_a_confident_trash_label():
+    # The tyre case: a confident catch-all is exactly the wrong answer.
+    assert choose_source(0.91, False, 0.6, _match(label="rubber"), label="trash") == "open"
+    # Without a catalogue verdict, the head's answer still stands.
+    assert choose_source(0.91, False, 0.6, None, label="trash") == "closed"
+
+
+def test_choose_source_says_none_when_nothing_matches():
+    weak = _match(score=0.30, runner_up=0.28)
+    assert choose_source(0.38, False, 0.6, weak) == "none"
+    assert choose_source(0.38, False, 0.6, None) == "none"
+
+
+def test_choose_source_always_mode_overrides_a_confident_head():
+    assert choose_source(0.91, False, 0.6, _match(label="wood"), label="wood",
+                         always=True) == "open"
+
+
+def test_match_requires_a_margin_over_the_runner_up():
+    assert _match(score=0.50, runner_up=0.48).accepted is False
+    assert _match(score=0.50, runner_up=0.10).accepted is True
+    assert _match(score=0.30, runner_up=0.01).accepted is False  # under share floor
+
+
+def test_match_json_is_rounded_and_ranked():
+    payload = _match(score=0.87654).to_json()
+    assert payload["score"] == 0.8765
+    assert payload["accepted"] is True
+    assert payload["top"][0] == {"label": "battery", "score": 0.8765}
+
+
+def test_result_renders_a_zero_shot_match_distinctly():
+    html = result_html("battery", 0.83, PROBS, 0.60, source="open",
+                       alternatives=[("battery", 0.83), ("metal", 0.11)])
+    assert 'data-tone="open"' in html
+    assert "Outside the trained six" in html
+    assert "Battery drop-off" in html          # real advice for the new label
+    assert "Zero-shot matches" in html
+    assert "zero-shot match" in html
+    assert "Battery" in html
+
+
+def test_result_refuses_to_name_a_class_when_nothing_matched():
+    html = result_html("trash", 0.38, PROBS, 0.60, source="none")
+    assert 'data-tone="none"' in html
+    assert "No confident match" in html
+    assert "Unknown item" in html
+    # The runner-up must not be presented as an answer, and no advice invented.
+    assert 'class="card__class">Trash' not in html
+    assert "Before you drop it" not in html
+
+
+def test_verdict_state_is_driven_by_provenance():
+    assert verdict_state("closed", 0.91, 0.6, False) == "ready"
+    assert verdict_state("trained", 0.91, 0.6, False) == "trained"
+    assert verdict_state("open", 0.91, 0.6, False) == "open"
+    assert verdict_state("none", 0.91, 0.6, False) == "none"
+
+
+def test_closed_head_is_only_trusted_when_confident_and_specific():
+    from inference import closed_trusted
+
+    assert closed_trusted("glass", 0.91, False, 0.6) is True
+    assert closed_trusted("glass", 0.41, False, 0.6) is False
+    # A busy photo never gets trusted, however confident the head is.
+    assert closed_trusted("glass", 0.99, True, 0.6) is False
+    # The catch-all always invites a second opinion.
+    assert closed_trusted("trash", 0.99, False, 0.6) is False
+    assert closed_trusted("glass", 0.91, False, 0.6, always=True) is False
+
+
+def test_result_renders_a_trained_extension_answer():
+    html = result_html("organic", 0.94, PROBS, 0.60, source="trained",
+                       alternatives=[("organic", 0.94), ("trash", 0.03)])
+    assert 'data-tone="ready"' in html
+    assert "Ready to sort" in html
+    assert "Extended classes" in html
+    assert "94%" in html
+    # Disposal advice exists for every extended class.
+    assert "Green / food-waste bin" in html
+
+
+def test_view_caption_matches_what_the_panel_shows():
+    from ui import view_caption
+
+    assert "Grad-CAM" in view_caption("closed")
+    assert "Grad-CAM" in view_caption("trained")      # the extension has its own map
+    assert "no heatmap" in view_caption("open")
+    assert "no heatmap" in view_caption("none")
+
+
+def test_every_extended_class_has_disposal_advice():
+    from config import EXTENDED_CLASSES
+
+    missing = [label for label in EXTENDED_CLASSES if label not in INFO]
+    assert not missing
+
+
+def test_prediction_json_carries_the_source():
+    pred = Prediction(
+        label="battery", confidence=0.83, top=[("battery", 0.83)],
+        probabilities={"battery": 0.83}, abstain=True, threshold=0.6,
+        advice_markdown="x", overlay=Image.new("RGB", (4, 4)),
+        source="open", open_vocab={"label": "battery"},
+    )
+    payload = pred.to_json()
+    assert payload["source"] == "open"
+    assert payload["open_vocab"] == {"label": "battery"}
+
+
+def test_open_vocab_advice_says_it_is_not_the_trained_model():
+    text = advice_markdown("battery", 0.83, ABSTAIN_THRESHOLD, source="open")
+    assert "Matched outside the trained six" in text
+    assert "Battery drop-off" in text
+    none = advice_markdown("trash", 0.38, ABSTAIN_THRESHOLD, source="none")
+    assert "No confident match" in none

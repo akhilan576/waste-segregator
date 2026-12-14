@@ -1,0 +1,15 @@
+# Optional: the open-vocabulary fallback (src/openvocab.py).
+#
+# Deliberately NOT part of requirements.txt / requirements-prod.txt: torch plus
+# the SigLIP weights add ~1.5 GB and ~1 GB of RSS, which is a bad trade for an
+# image whose whole point is a 55 MB checkpoint. Install this only where you
+# want the wider label catalogue, and remember that the app degrades to the
+# six-class path when it is missing.
+#
+#   pip install -r requirements-openvocab.txt
+#
+# CPU wheels are the default on Windows and on PyPI; for a smaller install on
+# Linux, use the CPU index:
+#   pip install torch --index-url https://download.pytorch.org/whl/cpu
+torch>=2.4
+transformers>=4.44

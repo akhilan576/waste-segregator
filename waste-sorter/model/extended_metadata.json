@@ -1,0 +1,28 @@
+{
+  "classes": [
+    "cardboard",
+    "glass",
+    "metal",
+    "paper",
+    "plastic",
+    "trash",
+    "organic",
+    "textile",
+    "garden"
+  ],
+  "backbone": "efficientnetv2b3 (frozen, TrashNet checkpoint)",
+  "features": "gap, horizontal flip averaged",
+  "train_images": 5817,
+  "val_images": 724,
+  "datasets": {
+    "trashnet": {
+      "n": 257,
+      "accuracy": 0.9066
+    },
+    "realwaste": {
+      "n": 481,
+      "accuracy": 0.9148
+    }
+  },
+  "seed": 42
+}

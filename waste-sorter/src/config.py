@@ -12,6 +12,11 @@ RUNS_DIR = ROOT / "runs" / "waste_sorter"
 CLASS_NAMES = ["cardboard", "glass", "metal", "paper", "plastic", "trash"]
 NUM_CLASSES = len(CLASS_NAMES)
 
+# The extension head's vocabulary: the six TrashNet materials plus the three
+# RealWaste-only streams. Kept here so the trainer, the router and the tests all
+# read the same list.
+EXTENDED_CLASSES = CLASS_NAMES + ["organic", "textile", "garden"]
+
 
 def _img_size(default: str) -> tuple[int, int]:
     """Input resolution, overridable with IMG_SIZE=300x300 (width x height).

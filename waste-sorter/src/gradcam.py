@@ -14,7 +14,7 @@ from config import IMG_SIZE
 from model import get_backbone
 
 
-def _last_conv_layer(base: keras.Model) -> keras.layers.Layer:
+def last_conv_layer(base: keras.Model) -> keras.layers.Layer:
     candidates = [layer for layer in base.layers if len(layer.output.shape) == 4]
     for layer in reversed(candidates):
         if "conv" in layer.name.lower():
@@ -30,7 +30,7 @@ def build_grad_model(model: keras.Model):
     trained layers (weights are shared, nothing is copied).
     """
     base = get_backbone(model)
-    conv_layer = _last_conv_layer(base)
+    conv_layer = last_conv_layer(base)
 
     # Keep the backbone's real output for the head, and expose the internal
     # conv feature only for the heatmap. Feeding the head the raw conv tensor

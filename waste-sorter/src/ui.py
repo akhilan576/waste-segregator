@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from html import escape
 
-from instructions import INFO
+from instructions import INFO, display_name
 
 CHECK = (
     '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">'
@@ -47,6 +47,12 @@ _STATES = {
     "ready": ("Ready to sort", CHECK, "ready"),
     "review": ("Check before sorting", ALERT, "review"),
     "outside": ("Outside the training data", SLASH, "outside"),
+    # The trained six could not answer, but the trained extension could.
+    "trained": ("Ready to sort", CHECK, "ready"),
+    # The trained six could not answer, but the zero-shot catalogue could.
+    "open": ("Outside the trained six", ALERT, "open"),
+    # Nothing cleared its threshold: say so instead of naming the runner-up.
+    "none": ("No confident match", SLASH, "none"),
 }
 
 
@@ -55,6 +61,28 @@ def confidence_state(confidence: float, threshold: float, out_of_domain: bool) -
     if out_of_domain:
         return "outside"
     return "review" if confidence < threshold else "ready"
+
+
+def verdict_state(
+    source: str,
+    confidence: float,
+    threshold: float,
+    out_of_domain: bool,
+) -> str:
+    """Where the answer came from decides the state, not just its confidence.
+
+    A zero-shot label is never "ready" and an empty answer is never "review":
+    the provenances are visually distinct so the card cannot imply more
+    certainty than the pipeline has. A trained extension answer is "ready" --
+    it is a model's decision, not a prompt's.
+    """
+    if source == "trained":
+        return "trained"
+    if source == "open":
+        return "open"
+    if source == "none":
+        return "none"
+    return confidence_state(confidence, threshold, out_of_domain)
 
 
 def topbar_html(status: str) -> str:
@@ -91,6 +119,20 @@ VIEW_CAPTION = (
 )
 
 
+def view_caption(source: str = "closed") -> str:
+    """Caption for the evidence panel.
+
+    The panel only holds a heatmap when a trained head answered; for a
+    zero-shot label it holds the untouched photo, so claiming Grad-CAM there
+    would misdescribe the image.
+    """
+    hint = "Grad-CAM" if source in {"closed", "trained"} else "no heatmap"
+    return (
+        '<div class="frame__caption"><span>Where it looked</span>'
+        f'<span class="frame__hint">{hint}</span></div>'
+    )
+
+
 def _meter(value: float) -> str:
     pct = max(0.0, min(1.0, value)) * 100
     return (
@@ -99,21 +141,21 @@ def _meter(value: float) -> str:
     )
 
 
-def _ranked(probabilities: dict[str, float]) -> str:
+def _ranked(probabilities: dict[str, float], heading: str = "Class probabilities") -> str:
     ordered = sorted(probabilities.items(), key=lambda kv: kv[1], reverse=True)
     rows = []
     for index, (name, prob) in enumerate(ordered):
         cls = "rank__row rank__row--top" if index == 0 else "rank__row"
         rows.append(
             f'<div class="{cls}">'
-            f'<span class="rank__name">{escape(name.title())}</span>'
+            f'<span class="rank__name">{escape(display_name(name))}</span>'
             f'<span class="rank__bar"><span style="width:{max(prob, 0) * 100:.1f}%"></span></span>'
             f'<span class="rank__pct">{prob * 100:.0f}%</span>'
             "</div>"
         )
     return (
         '<div class="rank">'
-        '<p class="rank__label">Class probabilities</p>'
+        f'<p class="rank__label">{escape(heading)}</p>'
         + "".join(rows)
         + "</div>"
     )
@@ -140,6 +182,19 @@ def _disposition(label: str) -> str:
 
 
 def _flag(state: str, confidence: float, threshold: float, reasons: tuple[str, ...]) -> str:
+    if state == "none":
+        return (
+            '<p class="flag" data-tone="none">'
+            "Neither the trained classifier nor the open-vocabulary catalogue "
+            "recognises this item. Photograph one object close up, or sort it by hand.</p>"
+        )
+    if state == "open":
+        return (
+            '<p class="flag" data-tone="open">'
+            f"This item is not one of the six materials the classifier was trained on. "
+            f"The label comes from a zero-shot image-text match ({confidence:.0%}), not "
+            "from the fine-tuned model — treat it as a hint and check by eye.</p>"
+        )
     if state == "outside":
         detail = " ".join(r[0].upper() + r[1:] + "." for r in reasons)
         return (
@@ -163,28 +218,55 @@ def verdict_html(
     threshold: float,
     out_of_domain: bool = False,
     ood_reasons: tuple[str, ...] = (),
+    source: str = "closed",
+    alternatives: list[tuple[str, float]] | None = None,
 ) -> str:
     """The verdict card: state, material, confidence and the full distribution."""
-    state = confidence_state(confidence, threshold, out_of_domain)
+    state = verdict_state(source, confidence, threshold, out_of_domain)
     state_label, icon, tone = _STATES[state]
 
+    if state == "none":
+        # Never headline the runner-up: that is how "Trash" ended up on a tyre.
+        title = "Unknown item"
+    else:
+        title = display_name(label)
+
+    if state == "open" and alternatives:
+        distribution = dict(alternatives)
+        heading = "Zero-shot matches"
+    elif state == "trained" and alternatives:
+        distribution = dict(alternatives)
+        heading = "Extended classes"
+    elif state == "none":
+        distribution = probabilities
+        heading = "Closest trained classes"
+    else:
+        distribution = probabilities
+        heading = "Class probabilities"
+
+    conf_word = {
+        "open": "zero-shot match",
+        "none": "best guess",
+    }.get(state, "confident")
     return f"""
 <article class="card card--ink">
   <span class="state" data-tone="{tone}">{icon}{escape(state_label)}</span>
-  <h2 class="card__class">{escape(label.title())}</h2>
+  <h2 class="card__class">{escape(title)}</h2>
   <div class="conf">
     <span class="conf__num">{confidence * 100:.0f}%</span>
-    <span class="conf__word">confident</span>
+    <span class="conf__word">{escape(conf_word)}</span>
   </div>
   {_meter(confidence)}
   {_flag(state, confidence, threshold, ood_reasons)}
-  {_ranked(probabilities)}
+  {_ranked(distribution, heading)}
 </article>
 """
 
 
-def disposition_html(label: str) -> str:
-    """The disposition card. Empty when the label is outside the known vocabulary."""
+def disposition_html(label: str, source: str = "closed") -> str:
+    """The disposition card. Empty when there is no answer to act on."""
+    if source == "none":
+        return ""
     body = _disposition(label)
     if not body:
         return ""
@@ -198,6 +280,8 @@ def result_html(
     threshold: float,
     out_of_domain: bool = False,
     ood_reasons: tuple[str, ...] = (),
+    source: str = "closed",
+    alternatives: list[tuple[str, float]] | None = None,
 ) -> str:
     """Both result cards in one band.
 
@@ -206,8 +290,8 @@ def result_html(
     assert against.
     """
     verdict = verdict_html(label, confidence, probabilities, threshold,
-                           out_of_domain, ood_reasons)
-    return f'<div class="result">{verdict}{disposition_html(label)}</div>'
+                           out_of_domain, ood_reasons, source, alternatives)
+    return f'<div class="result">{verdict}{disposition_html(label, source)}</div>'
 
 
 

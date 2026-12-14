@@ -17,6 +17,7 @@ explainability and a calibrated abstention rule.
 | **Explainability** | Grad-CAM overlay |
 | **Abstention** | confidence < 0.60 → "needs human review" |
 | **Input-domain guard** | busy/flat photos flagged as out-of-domain (even at high confidence) |
+| **Open vocabulary** | SigLIP2 zero-shot fallback over an editable catalogue (battery, e-waste, textile, organic, …) |
 | **Serving** | Gradio UI + FastAPI (`/healthz`, `/predict`, `/gradcam`), Docker, CI |
 
 ## Results
@@ -128,8 +129,81 @@ make serve                 # uvicorn serve:api
 curl -F "file=@assets/examples/glass.jpg" http://127.0.0.1:7860/predict
 ```
 
-## The model
+## Beyond the six trained categories
 
+Two stages sit behind the six-class head. Both exist because the head is
+closed: it must answer with one of its six materials, so anything else gets
+forced into the nearest label.
+
+**1. A trained extension head (9 classes).** `model/extended_head.keras` is a
+softmax head trained on frozen backbone features over **TrashNet + RealWaste**
+(7,279 images): the six materials plus `organic`, `textile` and `garden`. It
+costs one extra forward pass and a 1,536×9 matrix — no new backbone.
+
+```bash
+pip install -r requirements-dev.txt   # adds scikit-learn + matplotlib
+python src/prepare_data.py            # TrashNet split (or download both, see below)
+python src/train_extended.py --epochs 80
+```
+
+Data: [TrashNet](https://github.com/garythung/trashnet) (studio shots) and
+[RealWaste](https://archive.ics.uci.edu/dataset/908/realwaste) (real photographs,
+UCI 908). Both are held out 10% **per dataset**, so the report states accuracy in
+each domain instead of hiding a domain shift inside one number
+(`runs/extended/metrics.json`).
+
+Why a head and not a fine-tune: no GPU here, and the checkpoint is already a
+frozen feature extractor. Extracting 1,536-d features once and fitting a linear
+softmax takes minutes; fine-tuning B3 over two datasets would take hours for a
+couple of points.
+
+**2. A zero-shot catalogue** ([`src/openvocab.py`](src/openvocab.py)) for
+everything the extension head still cannot name — batteries, e-waste, bulbs,
+aerosol, medication, ceramics, styrofoam, paint.
+
+| Stage | Trained? | Covers | Cost |
+|---|---|---|---|
+| six-class head | yes (95.7%) | cardboard, glass, metal, paper, plastic, trash | ~1.5 s |
+| extension head | yes | + organic, textile, garden | +0.1 s |
+| zero-shot catalogue | no (SigLIP2) | battery, e-waste, bulb, ceramics, … | ~1.2 s |
+
+Measured on the held-out splits (10%, never trained on):
+
+| Split | n | Accuracy | macro F1 |
+|---|---|---|---|
+| TrashNet test | 257 | 0.907 | 0.880 |
+| RealWaste test | 481 | 0.915 | 0.916 |
+
+The new classes are the strongest part of the head — `organic` F1 0.988,
+`garden` 0.978, `textile` 0.870 — while `trash` remains the weak spot (F1 0.729),
+which is exactly why a confident `trash` asks for a second opinion.
+
+On studio TrashNet images the six-class head wins (95.7% vs 90.7%), so the
+extension sits **behind** it rather than replacing it. Its value is real-world
+photos, where the studio-trained head is weakest. At the 0.75 operating point it
+covers ~83% of images at 96–98% accuracy.
+
+The router walks them cheapest-first and stops at the first stage that stands
+behind its answer:
+
+- **closed** — the six-class head, confident and specific.
+- **trained** — the extension head, above 0.65.
+- **open** — a zero-shot catalogue match, labelled as such.
+- **none** — nothing cleared its threshold: "Unknown item", no bin invented.
+
+A confident `trash` always asks for a second opinion, because that bucket is
+where unrecognised items hide.
+
+**Adding a category.** To the extension head it means data plus a retrain. To
+the catalogue it is a text edit: append to `LABELS` in `src/openvocab.py` and
+its advice to `INFO` in `src/instructions.py` (a test enforces they match).
+
+**Known limits.** A confident *wrong* six-class label is still not overridden by
+default (`OPENVOCAB_ALWAYS=1` makes the catalogue arbitrate every image). The
+zero-shot stage confuses texture with material — a shattered windscreen scored
+"ceramics" at 70% — hence the "check by eye" banner on every zero-shot answer.
+
+## The model
 ```
 input 300x300x3
   augmentation (flip, rotation, zoom, translation, contrast, brightness)  [train only]
@@ -152,11 +226,16 @@ input 300x300x3
 
 | Method | Path | Body | Response |
 |---|---|---|---|
-| GET | `/healthz` | — | `{status, model, classes, threshold}` or 503 |
+| GET | `/healthz` | — | `{status, model, classes, threshold, open_vocab, extended}` or 503 |
 | GET | `/readyz` | — | alias |
-| POST | `/predict` | multipart `file` | `{label, confidence, abstain, out_of_domain, ood_reasons[], top[], probabilities, latency_ms}` |
+| POST | `/predict` | multipart `file` | `{label, confidence, abstain, out_of_domain, ood_reasons[], source, open_vocab, extended, top[], probabilities, latency_ms}` |
 | POST | `/gradcam` | multipart `file` | PNG overlay |
 | GET | `/` | — | Gradio UI |
+
+Every prediction includes `source` — `closed`, `trained`, `open` or `none` — so
+an integration can tell the trained classifier's answer from a trained extension
+head, from a zero-shot guess, and from no answer at all. `open_vocab` and
+`extended` are present only for their own sources.
 
 Every prediction includes `abstain`, so an integration can route low-confidence items
 to a human queue instead of trusting the label. Busy photos outside TrashNet's

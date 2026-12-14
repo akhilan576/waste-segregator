@@ -394,6 +394,10 @@ body, .gradio-container {
 .state[data-tone="ready"] { background: var(--lime); }
 .state[data-tone="review"] { background: #FFFFFF; }
 .state[data-tone="outside"] { background: var(--hot); }
+/* Zero-shot match: distinct from both "ready" and "no match", because it is
+   neither -- a real label, from a model that was never trained on this task. */
+.state[data-tone="open"] { background: #FFFFFF; }
+.state[data-tone="none"] { background: var(--hot); }
 
 .card__class {
   font-family: var(--font);
@@ -446,6 +450,16 @@ body, .gradio-container {
   box-shadow: inset 3px 0 0 var(--warm);
 }
 .flag[data-tone="outside"] {
+  background: #2A1A15;
+  color: #F6E9E4;
+  box-shadow: inset 3px 0 0 var(--hot);
+}
+.flag[data-tone="open"] {
+  background: var(--card-2);
+  color: var(--card-text);
+  box-shadow: inset 3px 0 0 var(--warm);
+}
+.flag[data-tone="none"] {
   background: #2A1A15;
   color: #F6E9E4;
   box-shadow: inset 3px 0 0 var(--hot);

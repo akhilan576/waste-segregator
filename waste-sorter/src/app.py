@@ -10,9 +10,19 @@ markup). This module only wires events.
 from __future__ import annotations
 
 import os
+import sys
+import threading
 from pathlib import Path
 
 os.environ.setdefault("GRADIO_ANALYTICS_ENABLED", "False")
+
+# oneDNN's convolution kernels fall back to a ~250x slower path on this Windows
+# CPU build (TF 2.22): one EfficientNetV2-B3 forward pass takes ~6 s, so every
+# upload sits on Gradio's "processing" spinner for ~20 s. Eigen's kernels do the
+# same conv in ~5 ms, so turn oneDNN off on Windows unless explicitly opted in.
+# Must happen before TensorFlow is imported (inference -> keras).
+if sys.platform == "win32":
+    os.environ.setdefault("TF_ENABLE_ONEDNN_OPTS", "0")
 
 import gradio as gr  # noqa: E402
 from PIL import Image  # noqa: E402
@@ -28,6 +38,7 @@ from ui import (  # noqa: E402
     samples_label,
     topbar_html,
     verdict_html,
+    view_caption,
 )
 
 _CACHED: dict[str, WasteClassifier] = {}
@@ -89,6 +100,22 @@ DROP_JS = r"""
     const root = document.querySelector('#waste-image');
     return root ? root.querySelector('input[type="file"]') : null;
   };
+
+  // The "Upload" pill is Gradio's source tab: clicking it switches source and
+  // discards the current image (and, via change(None), the result band)
+  // without opening a picker. Intercept it in the capture phase so it acts
+  // like the hero button instead: open the picker, keep the photo until a
+  // new file is actually chosen.
+  document.addEventListener('click', (e) => {
+    const btn = e.target.closest
+      && e.target.closest('#waste-image button[aria-label="Upload file"]');
+    if (!btn) return;
+    const input = findInput();
+    if (!input) return;
+    e.preventDefault();
+    e.stopPropagation();
+    input.click();
+  }, true);
 
   const zone = () => document.getElementById('ws-dropzone');
   const showZone = (on) => {
@@ -218,11 +245,17 @@ def build_demo(clf: WasteClassifier | None = None) -> gr.Blocks:
     def classify(image: Image.Image | None):
         """One prediction: Grad-CAM, verdict and disposition in the result band."""
         if image is None:
-            return None, "", "", gr.update(visible=False)
+            return None, view_caption("closed"), "", "", gr.update(visible=False)
         classifier = clf or get_classifier()
         result = classifier.predict(image)
+        alternatives = None
+        if result.open_vocab:
+            alternatives = [(row["label"], row["score"]) for row in result.open_vocab["top"]]
+        elif result.extended:
+            alternatives = [(row["label"], row["confidence"]) for row in result.extended["top"]]
         return (
             result.overlay,
+            view_caption(result.source),
             verdict_html(
                 label=result.label,
                 confidence=result.confidence,
@@ -230,13 +263,16 @@ def build_demo(clf: WasteClassifier | None = None) -> gr.Blocks:
                 threshold=classifier.threshold,
                 out_of_domain=result.out_of_domain,
                 ood_reasons=result.ood_reasons,
+                source=result.source,
+                alternatives=alternatives,
             ),
-            disposition_html(result.label),
+            # No answer means no disposal advice: an empty card is the honest one.
+            disposition_html(result.label, source=result.source),
             gr.update(visible=True),
         )
 
     def clear():
-        return None, "", "", gr.update(visible=False)
+        return None, view_caption("closed"), "", "", gr.update(visible=False)
 
     samples = []
     if EXAMPLES_DIR.exists():
@@ -272,7 +308,7 @@ def build_demo(clf: WasteClassifier | None = None) -> gr.Blocks:
         # upload, paste, drag-and-drop and samples -- without a feedback loop.
         with gr.Row(elem_classes=["ws-result"], elem_id="ws-result", visible=False) as result_row:
             with gr.Column(scale=5, elem_classes=["ws-view"]):
-                gr.HTML(VIEW_CAPTION, container=False, padding=False)
+                caption = gr.HTML(VIEW_CAPTION, container=False, padding=False)
                 explained = gr.Image(
                     type="pil",
                     show_label=False,
@@ -292,7 +328,7 @@ def build_demo(clf: WasteClassifier | None = None) -> gr.Blocks:
                 gr.Examples(examples=samples, inputs=image_in, label="")
 
         # Events are wired last so every output component already exists.
-        outputs = [explained, verdict, disposition, result_row]
+        outputs = [explained, caption, verdict, disposition, result_row]
         choose.click(fn=None, js=PICK_JS)
         camera.click(fn=None, js=CAMERA_JS)
         image_in.change(classify, inputs=image_in, outputs=outputs).then(fn=None, js=SCROLL_JS)
@@ -306,6 +342,10 @@ def build_demo(clf: WasteClassifier | None = None) -> gr.Blocks:
 
 
 if __name__ == "__main__":
+    # Load the models while the page is already up. The first upload that needs
+    # the zero-shot fallback would otherwise also pay its ~7 s model load.
+    threading.Thread(target=get_classifier, name="warmup", daemon=True).start()
+
     demo = build_demo()
     demo.queue(default_concurrency_limit=2, max_size=16).launch(
         server_name=os.getenv("HOST", "0.0.0.0"),

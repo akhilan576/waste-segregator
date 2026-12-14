@@ -116,6 +116,8 @@ def healthz():
         "model": clf.model_path.name,
         "classes": clf.class_names,
         "threshold": clf.threshold,
+        "open_vocab": clf.open_vocab.to_json() if clf.open_vocab else None,
+        "extended": clf.extended.to_json() if clf.extended else None,
     }
 
 
